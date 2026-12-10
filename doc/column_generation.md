@@ -2,7 +2,7 @@
 
 `--algorithm column-generation`, `columngenerationsolver::column_generation(model, parameters)` (`include/columngenerationsolver/algorithms/column_generation.hpp`, `src/algorithms/column_generation.cpp`).
 
-Solves the linear relaxation of the master problem of a Dantzig–Wolfe decomposition by column generation, and computes a dual bound. It is also the building block of the other algorithms of the package (`greedy`, `limited-discrepancy-search`, `branch-and-price`), which call it at each node with fixed columns and branching decisions.
+Solves the linear relaxation of the master problem of a Dantzig–Wolfe decomposition by column generation, and computes a dual bound. It is also the building block of the other algorithms of the package ([`greedy`](greedy.md), [`limited-discrepancy-search`](limited_discrepancy_search.md), [`branch-and-price`](branch_and_price.md)), which call it at each node with fixed columns and branching decisions.
 
 ## Model
 
@@ -43,7 +43,7 @@ A pricing solver can implement a second, more expensive pricing (`PricingType::D
 
 ### Cutting planes
 
-With `cutting_planes`, once the relaxation is solved, cuts are separated (`PricingSolver::separate_cuts`, with a pool of the last separated cuts), and the most violated one is added. The master LP is then rebuilt with the new cut set, and the two phases are run again. Cuts that have become stale are removed. Cuts have their own duals, which are not stabilized.
+With `cutting_planes`, once the relaxation is solved, cuts are separated (`PricingSolver::separate_cuts`, with a pool of the last separated cuts), and the most violated ones are added: up to `maximum_number_of_robust_cuts_per_round` robust cuts (`Cut::robust`: their duals only change the costs of the pricing problem, not its structure), or, if no robust cut is violated, the single most violated non-robust cut. `separate_cuts` should return the violated robust cuts if it finds some, and only look for non-robust cuts otherwise. The master LP is then rebuilt with the new cut set, and the two phases are run again. Cuts that have become stale are removed. Cuts have their own duals, which are not stabilized.
 
 ### Primal heuristics
 

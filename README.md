@@ -18,7 +18,7 @@ Cutting-planes are also supported across algorithms, to strengthen the relaxatio
 
 Solving a problem only requires a couple hundred lines of code (see examples).
 
-A linear programming solver is required. Currently, CLP, Highs, Xpress and CPLEX are supported.
+A linear programming solver is required. Currently, CLP, Highs, Xpress, CPLEX and Knitro are supported.
 
 Features:
 * Algorithms:
@@ -34,7 +34,11 @@ Features:
   * Static and self-adjusting Wentges smoothing
   * Static and automatic directional smoothing
 
-The column generation algorithm, its stabilization and the computation of its dual bound are described in [`doc/column_generation.md`](doc/column_generation.md).
+The algorithms are described in `doc/`:
+* [Column generation](doc/column_generation.md): the algorithm, its stabilization and the computation of its dual bound
+* [Greedy](doc/greedy.md)
+* [Limited discrepancy search](doc/limited_discrepancy_search.md)
+* [Branch-and-price](doc/branch_and_price.md)
 
 ## Examples
 

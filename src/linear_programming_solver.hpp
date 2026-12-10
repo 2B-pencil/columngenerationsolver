@@ -2,6 +2,8 @@
 
 #include "columngenerationsolver/commons.hpp"
 
+#include <cmath>
+
 #if CLP_FOUND
 #include <coin/ClpSimplex.hpp>
 #endif
@@ -19,7 +21,10 @@
 #endif
 
 #if KNITRO_FOUND
+extern "C"
+{
 #include <knitro.h>
+}
 #endif
 
 namespace columngenerationsolver
@@ -50,8 +55,18 @@ public:
             const std::vector<Value>& lower_bound,
             const std::vector<Value>& upper_bound) = 0;
     virtual void solve() = 0;
+    /**
+     * Time limit of the next 'solve()' calls, in seconds (nonnegative,
+     * infinite for no time limit).
+     */
+    virtual void set_time_limit(double time_limit) = 0;
     /** 'true' iff the last 'solve()' proved the LP infeasible. */
     virtual bool infeasible() const = 0;
+    /**
+     * 'true' iff the last 'solve()' found an optimal solution (not, for
+     * example, after reaching a limit or ending with an unknown status).
+     */
+    virtual bool optimal() const = 0;
     virtual Value objective() const = 0;
     virtual Value dual(RowIdx row) const = 0;
     virtual Value primal(ColIdx col) const = 0;
@@ -154,7 +169,15 @@ public:
         model_.primal();
     }
 
+    void set_time_limit(double time_limit)
+    {
+        if (std::isfinite(time_limit))
+            model_.setMaximumWallSeconds(time_limit);
+    }
+
     bool infeasible() const { return model_.isProvenPrimalInfeasible(); }
+
+    bool optimal() const { return model_.isProvenOptimal(); }
 
     Value objective() const { return model_.objectiveValue(); }
     Value dual(RowIdx row) const { return model_.dualRowSolution()[row]; }
@@ -184,6 +207,11 @@ public:
         model_.setOptionValue("log_to_console", false);
         model_.setOptionValue("simplex_strategy", 4);
         model_.setOptionValue("dual_feasibility_tolerance", 1e-9);
+        // The primal simplex (strategy 4) is serial: a HiGHS thread pool gives it
+        // nothing, yet each thread that solves an LP would start one of half the
+        // hardware threads and detach its workers when it exits (a use-after-free
+        // on glibc < 2.43, sourceware BZ #19951). One thread starts no workers.
+        model_.setOptionValue("threads", 1);
 
         if (objective_sense == optimizationtools::ObjectiveDirection::Minimize) {
             model_.changeObjectiveSense(ObjSense::kMinimize);
@@ -252,10 +280,44 @@ public:
     void solve()
     {
         //model_.writeLp("output");
-        model_.run();
+        // HiGHS returns an error without solving, for example when the
+        // calling thread already holds a HiGHS scheduler with a number of
+        // threads other than 1 (see the 'threads' option above). The
+        // solution would then be stale, so fail instead of reading it.
+        // The primal simplex on the presolved LP can cycle (more than 500000
+        // iterations on an LP with 361 rows of parallelschedulingsolver's
+        // branch-and-price, solved in 264 iterations without presolve, the
+        // presolve otherwise making the solves of this branch-and-price up
+        // to 4 times faster): beyond an iteration limit, the LP is solved
+        // again from scratch without presolve.
+        model_.setOptionValue("simplex_iteration_limit", simplex_iteration_limit_);
+        HighsStatus status = model_.run();
+        if (status != HighsStatus::kError
+                && model_.getModelStatus() == HighsModelStatus::kIterationLimit) {
+            model_.setOptionValue("simplex_iteration_limit", kHighsIInf);
+            model_.setOptionValue("presolve", "off");
+            model_.clearSolver();
+            status = model_.run();
+            model_.setOptionValue("presolve", "choose");
+        }
+        if (status == HighsStatus::kError) {
+            throw std::runtime_error(
+                    "columngenerationsolver::LinearProgrammingSolverHighs::solve: "
+                    "HiGHS returned an error; model status: "
+                    + model_.modelStatusToString(model_.getModelStatus()) + ".");
+        }
+    }
+
+    void set_time_limit(double time_limit)
+    {
+        // The time limit of HiGHS applies to its run time, accumulated over
+        // all the solves of the model.
+        model_.setOptionValue("time_limit", model_.getRunTime() + time_limit);
     }
 
     bool infeasible() const { return model_.getModelStatus() == HighsModelStatus::kInfeasible; }
+
+    bool optimal() const { return model_.getModelStatus() == HighsModelStatus::kOptimal; }
 
     Value objective() const { return model_.getObjectiveValue(); }
     Value dual(RowIdx row) const { return model_.getSolution().row_dual[row]; }
@@ -264,6 +326,9 @@ public:
 private:
 
     Highs model_;
+
+    /** Iteration limit beyond which an LP is solved again without presolve. */
+    HighsInt simplex_iteration_limit_ = 100000;
 
 };
 
@@ -335,7 +400,15 @@ public:
         cplex_.solve();
     }
 
+    void set_time_limit(double time_limit)
+    {
+        if (std::isfinite(time_limit))
+            cplex_.setParam(IloCplex::Param::TimeLimit, time_limit);
+    }
+
     bool infeasible() const { return cplex_.getStatus() == IloAlgorithm::Infeasible; }
+
+    bool optimal() const { return cplex_.getStatus() == IloAlgorithm::Optimal; }
 
     Value objective() const { return cplex_.getObjValue(); }
     Value dual(RowIdx row) const { return cplex_.getDual(ranges_[row]); }
@@ -485,7 +558,21 @@ public:
         has_basis_ = true;
     }
 
+    void set_time_limit(double time_limit)
+    {
+        if (!std::isfinite(time_limit))
+            return;
+#ifdef XPRS_TIMELIMIT
+        XPRSsetdblcontrol(problem_, XPRS_TIMELIMIT, time_limit);
+#else
+        // Whole seconds, 0 meaning no time limit.
+        XPRSsetintcontrol(problem_, XPRS_MAXTIME, (std::max)(1, (int)std::ceil(time_limit)));
+#endif
+    }
+
     bool infeasible() const { return lp_status_ == XPRS_LP_INFEAS; }
+
+    bool optimal() const { return lp_status_ == XPRS_LP_OPTIMAL; }
 
     Value objective() const
     {
@@ -520,6 +607,20 @@ private:
 
 #if KNITRO_FOUND
 
+/**
+ * Knitro backend.
+ *
+ * The model is set up and read back in batches to keep the number of calls
+ * to the Knitro API to a minimum:
+ * - the rows are added with a single 'KN_add_cons' call and their bounds set
+ *   with one 'KN_set_con_lobnds_all' and one 'KN_set_con_upbnds_all' call;
+ * - each batch of columns costs one 'KN_add_vars', 'KN_set_var_lobnds',
+ *   'KN_set_var_upbnds', 'KN_add_obj_linear_struct' and
+ *   'KN_add_con_linear_struct' call, whatever its size;
+ * - after each 'KN_solve', the status, objective, primal values and duals are
+ *   all retrieved by a single 'KN_get_solution' call and cached, so that
+ *   'objective()', 'primal()' and 'dual()' don't call Knitro at all.
+ */
 class LinearProgrammingSolverKnitro: public LinearProgrammingSolver
 {
 
@@ -528,23 +629,35 @@ public:
     LinearProgrammingSolverKnitro(
             optimizationtools::ObjectiveDirection objective_sense,
             const std::vector<Value>& row_lower_bounds,
-            const std::vector<Value>& row_upper_bounds)
+            const std::vector<Value>& row_upper_bounds):
+        number_of_rows_(row_lower_bounds.size())
     {
-        KN_new(&kc_);
-        KN_set_param_by_name(kc_, "outlev", 0);
-        KN_set_param_by_name(kc_, "opttol", 1e-9);
-        if (objective_sense == optimizationtools::ObjectiveDirection::Minimize) {
-            KN_set_obj_goal(kc_, KN_OBJGOAL_MINIMIZE);
-        } else {
-            KN_set_obj_goal(kc_, KN_OBJGOAL_MAXIMIZE);
+        check(KN_new(&kc_), "KN_new");
+        check(KN_set_int_param(kc_, KN_PARAM_OUTLEV, KN_OUTLEV_NONE), "KN_set_int_param(outlev)");
+        // A vertex solution is needed (the primal values are used for
+        // rounding/diving), and the primal simplex is the natural choice to
+        // re-optimize after adding columns.
+        check(KN_set_int_param(kc_, KN_PARAM_LP_ALGORITHM, KN_LP_ALG_PRIMALSIMPLEX), "KN_set_int_param(lp_algorithm)");
+        check(KN_set_int_param(kc_, KN_PARAM_NUMTHREADS, 1), "KN_set_int_param(numthreads)");
+        check(KN_set_double_param(kc_, KN_PARAM_OPTTOL, 1e-9), "KN_set_double_param(opttol)");
+        check(KN_set_obj_goal(
+                    kc_,
+                    (objective_sense == optimizationtools::ObjectiveDirection::Minimize)?
+                    KN_OBJGOAL_MINIMIZE:
+                    KN_OBJGOAL_MAXIMIZE),
+                "KN_set_obj_goal");
+
+        if (number_of_rows_ == 0)
+            return;
+        check(KN_add_cons(kc_, number_of_rows_, NULL), "KN_add_cons");
+        std::vector<double> kn_lower_bounds(number_of_rows_);
+        std::vector<double> kn_upper_bounds(number_of_rows_);
+        for (RowIdx row_id = 0; row_id < number_of_rows_; ++row_id) {
+            kn_lower_bounds[row_id] = to_knitro(row_lower_bounds[row_id]);
+            kn_upper_bounds[row_id] = to_knitro(row_upper_bounds[row_id]);
         }
-        KN_add_cons(kc_, row_lower_bounds.size(), NULL);
-        for (RowIdx i = 0; i < (RowIdx)row_lower_bounds.size(); ++i) {
-            if (row_lower_bounds[i] != -std::numeric_limits<Value>::infinity())
-                KN_set_con_lobnd(kc_, i, row_lower_bounds[i]);
-            if (row_upper_bounds[i] !=  std::numeric_limits<Value>::infinity())
-                KN_set_con_upbnd(kc_, i, row_upper_bounds[i]);
-        }
+        check(KN_set_con_lobnds_all(kc_, kn_lower_bounds.data()), "KN_set_con_lobnds_all");
+        check(KN_set_con_upbnds_all(kc_, kn_upper_bounds.data()), "KN_set_con_upbnds_all");
     }
 
     virtual ~LinearProgrammingSolverKnitro()
@@ -552,64 +665,164 @@ public:
         KN_free(&kc_);
     }
 
-    void add_column(
-            const std::vector<RowIdx>& row_indices,
-            const std::vector<Value>& row_coefficients,
-            Value objective_coefficient,
-            Value lower_bound,
-            Value upper_bound)
+    void add_columns(
+            const std::vector<std::vector<RowIdx>>& row_indices,
+            const std::vector<std::vector<Value>>& row_coefficients,
+            const std::vector<Value>& objective_coefficients,
+            const std::vector<Value>& lower_bounds,
+            const std::vector<Value>& upper_bounds)
     {
-        KNINT idx = -1;
-        KN_add_var(kc_, &idx);
-        if (lower_bound != -std::numeric_limits<Value>::infinity())
-            KN_set_var_lobnd(kc_, idx, lower_bound);
-        if (upper_bound != std::numeric_limits<Value>::infinity())
-            KN_set_var_upbnd(kc_, idx, upper_bound);
-        KN_add_obj_linear_struct(kc_, 1, &idx, &objective_coefficient);
+        KNINT number_of_new_columns = row_indices.size();
+        if (number_of_new_columns == 0)
+            return;
 
-        std::vector<KNINT> row_indices_kn;
-        for (auto row: row_indices)
-            row_indices_kn.push_back(row);
-        std::vector<KNINT> col_indices_kn(row_indices.size(), idx);
+        std::vector<KNINT> kn_column_indices(number_of_new_columns);
+        check(KN_add_vars(kc_, number_of_new_columns, kn_column_indices.data()), "KN_add_vars");
 
-        KN_add_con_linear_struct(
-                kc_,
-                row_indices.size(),
-                row_indices_kn.data(),
-                col_indices_kn.data(),
-                row_coefficients.data());
+        std::vector<double> kn_lower_bounds(number_of_new_columns);
+        std::vector<double> kn_upper_bounds(number_of_new_columns);
+        KNLONG number_of_elements = 0;
+        for (ColIdx col = 0; col < number_of_new_columns; ++col) {
+            kn_lower_bounds[col] = to_knitro(lower_bounds[col]);
+            kn_upper_bounds[col] = to_knitro(upper_bounds[col]);
+            number_of_elements += row_indices[col].size();
+        }
+        std::vector<KNINT> kn_element_rows(number_of_elements);
+        std::vector<KNINT> kn_element_columns(number_of_elements);
+        std::vector<double> kn_element_values(number_of_elements);
+        KNLONG pos = 0;
+        for (ColIdx col = 0; col < number_of_new_columns; ++col) {
+            for (RowIdx row = 0; row < (RowIdx)row_indices[col].size(); ++row) {
+                kn_element_rows[pos] = row_indices[col][row];
+                kn_element_columns[pos] = kn_column_indices[col];
+                kn_element_values[pos] = row_coefficients[col][row];
+                pos++;
+            }
+        }
+
+        check(KN_set_var_lobnds(
+                    kc_,
+                    number_of_new_columns,
+                    kn_column_indices.data(),
+                    kn_lower_bounds.data()),
+                "KN_set_var_lobnds");
+        check(KN_set_var_upbnds(
+                    kc_,
+                    number_of_new_columns,
+                    kn_column_indices.data(),
+                    kn_upper_bounds.data()),
+                "KN_set_var_upbnds");
+        check(KN_add_obj_linear_struct(
+                    kc_,
+                    number_of_new_columns,
+                    kn_column_indices.data(),
+                    objective_coefficients.data()),
+                "KN_add_obj_linear_struct");
+        if (number_of_elements > 0) {
+            check(KN_add_con_linear_struct(
+                        kc_,
+                        number_of_elements,
+                        kn_element_rows.data(),
+                        kn_element_columns.data(),
+                        kn_element_values.data()),
+                    "KN_add_con_linear_struct");
+        }
+
+        number_of_columns_ += number_of_new_columns;
     }
 
     void solve()
     {
+        if (number_of_columns_ == 0)
+            return;
         status_ = KN_solve(kc_);
+        // Negative codes below -500 are errors (license, memory, bad
+        // input...): the solution would be meaningless.
+        if (status_ <= -500) {
+            throw std::runtime_error(
+                    "columngenerationsolver::LinearProgrammingSolverKnitro::solve: "
+                    "KN_solve returned " + std::to_string(status_) + ".");
+        }
+        // 'KN_get_solution' fills 'lambda' with the multipliers of the
+        // constraints followed by those of the variables.
+        primals_.resize(number_of_columns_);
+        lambdas_.resize(number_of_rows_ + number_of_columns_);
+        int status = 0;
+        check(KN_get_solution(
+                    kc_,
+                    &status,
+                    &objective_,
+                    primals_.data(),
+                    lambdas_.data()),
+                "KN_get_solution");
     }
 
-    bool infeasible() const { return status_ == KN_RC_INFEASIBLE; }
+    void set_time_limit(double time_limit)
+    {
+        if (std::isfinite(time_limit)) {
+            check(KN_set_double_param(kc_, KN_PARAM_MAXTIMEREAL, time_limit),
+                    "KN_set_double_param(maxtimereal)");
+        }
+    }
 
-    Value objective() const
+    bool infeasible() const
     {
-        double obj = 0;
-        KN_get_obj_value(kc_, &obj);
-        return obj;
+        // Same classification as mathoptsolverscmake::is_infeasible.
+        if (status_ <= KN_RC_INFEASIBLE && status_ > KN_RC_UNBOUNDED)
+            return true;
+        if (status_ == KN_RC_UNBOUNDED_OR_INFEAS)
+            return true;
+        if (status_ <= KN_RC_ITER_LIMIT_INFEAS && status_ >= KN_RC_MIP_NODE_LIMIT_INFEAS)
+            return true;
+        return false;
     }
-    Value dual(RowIdx row) const
-    {
-        double d = 0;
-        KN_get_con_dual_value(kc_, row, &d);
-        return -d;
-    }
-    Value primal(ColIdx col) const
-    {
-        double p = 0;
-        KN_get_var_primal_value(kc_, col, &p);
-        return p;
-    }
+
+    bool optimal() const { return status_ == KN_RC_OPTIMAL_OR_SATISFACTORY; }
+
+    Value objective() const { return objective_; }
+
+    /**
+     * Knitro's Lagrangian is 'f(x) + sum_i lambda_i c_i(x)', so its
+     * multipliers are the opposite of the usual LP duals.
+     */
+    Value dual(RowIdx row) const { return (row < (RowIdx)lambdas_.size())? -lambdas_[row]: 0.0; }
+
+    Value primal(ColIdx col) const { return (col < (ColIdx)primals_.size())? primals_[col]: 0.0; }
 
 private:
 
-    KN_context* kc_;
+    static double to_knitro(Value value)
+    {
+        if (value == -std::numeric_limits<Value>::infinity())
+            return -KN_INFINITY;
+        if (value == +std::numeric_limits<Value>::infinity())
+            return KN_INFINITY;
+        return value;
+    }
+
+    static void check(int return_code, const std::string& function_name)
+    {
+        if (return_code != 0) {
+            throw std::runtime_error(
+                    "columngenerationsolver::LinearProgrammingSolverKnitro: "
+                    + function_name + " returned "
+                    + std::to_string(return_code) + ".");
+        }
+    }
+
+    KN_context* kc_ = nullptr;
+
+    RowIdx number_of_rows_ = 0;
+
+    ColIdx number_of_columns_ = 0;
+
     int status_ = 0;
+
+    double objective_ = 0.0;
+
+    std::vector<double> primals_;
+
+    std::vector<double> lambdas_;
 
 };
 
@@ -658,12 +871,13 @@ inline std::unique_ptr<LinearProgrammingSolver> make_linear_programming_solver(
     }
 #endif
 #if KNITRO_FOUND
-    if (solver_name == SolverName::Knitro)
+    if (solver_name == SolverName::Knitro) {
         solver = std::unique_ptr<LinearProgrammingSolver>(
                 new LinearProgrammingSolverKnitro(
                     objective_sense,
                     row_lower_bounds,
                     row_upper_bounds));
+    }
 #endif
     if (solver == NULL) {
         throw std::runtime_error("ERROR, no linear programming solver found");

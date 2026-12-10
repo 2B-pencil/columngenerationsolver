@@ -48,29 +48,27 @@ endif()
 if(COLUMNGENERATIONSOLVER_USE_CLP)
     set(MATHOPTSOLVERSCMAKE_USE_CLP ON)
 endif()
+if(COLUMNGENERATIONSOLVER_USE_HIGHS)
+    set(MATHOPTSOLVERSCMAKE_USE_HIGHS ON)
+endif()
 if(COLUMNGENERATIONSOLVER_USE_CPLEX)
     set(MATHOPTSOLVERSCMAKE_USE_CPLEX ON)
 endif()
 if(COLUMNGENERATIONSOLVER_USE_XPRESS)
     set(MATHOPTSOLVERSCMAKE_USE_XPRESS ON)
 endif()
+if(COLUMNGENERATIONSOLVER_USE_KNITRO)
+    set(MATHOPTSOLVERSCMAKE_USE_KNITRO ON)
+endif()
+set(MATHOPTSOLVERSCMAKE_BUILD_TESTS OFF)
+set(MATHOPTSOLVERSCMAKE_BUILD_APP OFF)
 FetchContent_Declare(
     mathoptsolverscmake
     GIT_REPOSITORY https://github.com/fontanf/mathoptsolverscmake.git
-    GIT_TAG f98a9547657a6917659a5397d2f3bb54074293c2
+    GIT_TAG 70f93928c176a87f715744965c9d61843d3e9fcc
     #SOURCE_DIR "${PROJECT_SOURCE_DIR}/../mathoptsolverscmake/"
     EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(mathoptsolverscmake)
-
-# Fetch Highs.
-if(COLUMNGENERATIONSOLVER_USE_HIGHS)
-    set(BUILD_SHARED_LIBS OFF)
-    FetchContent_Declare(
-        highs
-        URL https://github.com/ERGO-Code/HiGHS/archive/refs/tags/v1.7.2.zip
-        EXCLUDE_FROM_ALL)
-    FetchContent_MakeAvailable(highs)
-endif()
 
 # Fetch fontanf/knapsacksolver.
 if(COLUMNGENERATIONSOLVER_BUILD_EXAMPLES)
@@ -86,12 +84,14 @@ if(COLUMNGENERATIONSOLVER_BUILD_EXAMPLES)
 endif()
 
 # Fetch fontanf/treesearchsolver.
-set(TREESEARCHSOLVER_BUILD_TEST OFF)
-set(TREESEARCHSOLVER_BUILD_EXAMPLES OFF)
-FetchContent_Declare(
-    treesearchsolver
-    GIT_REPOSITORY https://github.com/fontanf/treesearchsolver.git
-    GIT_TAG 8cf4a179d103efb9d4e0a94bc2f6f669105cd45a
-    #SOURCE_DIR "${PROJECT_SOURCE_DIR}/../treesearchsolver/"
-    EXCLUDE_FROM_ALL)
-FetchContent_MakeAvailable(treesearchsolver)
+if(COLUMNGENERATIONSOLVER_BUILD_EXAMPLES)
+    set(TREESEARCHSOLVER_BUILD_TEST OFF)
+    set(TREESEARCHSOLVER_BUILD_EXAMPLES OFF)
+    FetchContent_Declare(
+        treesearchsolver
+        GIT_REPOSITORY https://github.com/fontanf/treesearchsolver.git
+        GIT_TAG 8cf4a179d103efb9d4e0a94bc2f6f669105cd45a
+        #SOURCE_DIR "${PROJECT_SOURCE_DIR}/../treesearchsolver/"
+        EXCLUDE_FROM_ALL)
+    FetchContent_MakeAvailable(treesearchsolver)
+endif()
