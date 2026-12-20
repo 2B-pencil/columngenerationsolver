@@ -184,6 +184,13 @@ const LimitedDiscrepancySearchOutput columngenerationsolver::limited_discrepancy
                     parameters.cutting_planes, node->depth == 0);
             column_generation_parameters.rounding_heuristic = node_activation(
                     parameters.rounding_heuristic, node->depth == 0);
+            Counter maximum_number_of_cutting_plane_iterations = (node->depth == 0)?
+                parameters.maximum_number_of_root_cutting_plane_iterations:
+                parameters.maximum_number_of_node_cutting_plane_iterations;
+            if (maximum_number_of_cutting_plane_iterations >= 0) {
+                column_generation_parameters.maximum_number_of_cutting_plane_iterations
+                    = maximum_number_of_cutting_plane_iterations;
+            }
             column_generation_parameters.new_solution_callback = [&algorithm_formatter](
                     const Output& cg_output)
             {
@@ -272,6 +279,8 @@ const LimitedDiscrepancySearchOutput columngenerationsolver::limited_discrepancy
             output.time_lpsolve += cg_output.time_lpsolve;
             output.time_pricing += cg_output.time_pricing;
             output.time_dual_pricing += cg_output.time_dual_pricing;
+            output.time_intensified_pricing += cg_output.time_intensified_pricing;
+            output.number_of_intensified_pricings += cg_output.number_of_intensified_pricings;
             output.time_column_pool_search += cg_output.time_column_pool_search;
             output.time_lp_construction += cg_output.time_lp_construction;
             output.time_dummy_free_verification += cg_output.time_dummy_free_verification;

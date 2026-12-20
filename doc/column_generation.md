@@ -41,9 +41,13 @@ If dummy columns remain when the feasibility phase converges, the result is eith
 
 A pricing solver can implement a second, more expensive pricing (`PricingType::Dual`, enabled by `PricingSolver::has_pricing_bound`), for example an exact algorithm behind a heuristic `PricingType::Primal` pricing. Once the primal pricing has converged, it is called (at most twice per call to `column_generation`, at $\pi^{\text{out}}$) only if succeeding could cut the node: in the feasibility phase if dummy columns remain, in the optimality phase if the relaxation value already reaches `objective_cutoff`. `overcost_goal` tells it which `overcost` is enough. If it finds new columns, column generation continues.
 
+### Intensified pricing
+
+A pricing solver can also implement a primal pricing with more effort (`PricingType::Intensified`, enabled by `PricingSolver::has_intensified_pricing`), for example a heuristic which doesn't reuse the data of the previous calls. After every `number_of_primal_pricings_between_intensified_pricings` primal pricing calls, it replaces the next primal pricing call (at the same separation point, without internal diving). Once the primal pricing has converged, it is also called at $\pi^{\text{out}}$ before a dual pricing call, and in a last cutting-plane round with the same set of cuts when the separation finds no new cut (or cutting planes are disabled). If it finds new columns, column generation continues with the primal pricing.
+
 ### Cutting planes
 
-With `cutting_planes`, once the relaxation is solved, cuts are separated (`PricingSolver::separate_cuts`, with a pool of the last separated cuts), and the most violated ones are added: up to `maximum_number_of_robust_cuts_per_round` robust cuts (`Cut::robust`: their duals only change the costs of the pricing problem, not its structure), or, if no robust cut is violated, the single most violated non-robust cut. `separate_cuts` should return the violated robust cuts if it finds some, and only look for non-robust cuts otherwise. The master LP is then rebuilt with the new cut set, and the two phases are run again. Cuts that have become stale are removed. Cuts have their own duals, which are not stabilized.
+With `cutting_planes`, once the relaxation is solved, cuts are separated (`PricingSolver::separate_cuts`, with a pool of the last separated cuts), and the most violated ones are added: up to `maximum_number_of_robust_cuts_per_round` robust cuts (`Cut::robust`: their duals only change the costs of the pricing problem, not its structure), or, if no robust cut is violated, the single most violated non-robust cut. `separate_cuts` should return the violated robust cuts if it finds some, and only look for non-robust cuts otherwise. The master LP is then rebuilt with the new cut set, and the two phases are run again. Cuts are never removed during the cutting-plane rounds: at the end, the cuts which have slack at the final relaxation solution (beyond `Cut::feasibility_tolerance`) are removed from `cuts` in the output. Cuts have their own duals, which are not stabilized.
 
 ### Primal heuristics
 
@@ -128,6 +132,7 @@ In the feasibility phase, the objective of the LP is the cost of the dummy colum
 | `solver_name` | CLP | LP solver: CLP, HiGHS, Xpress, CPLEX or Knitro (depending on the build) |
 | `maximum_number_of_iterations` | -1 (no limit) | Iterations, shared by both phases |
 | `maximum_number_of_cutting_plane_iterations` | -1 | Cutting-plane rounds |
+| `number_of_primal_pricings_between_intensified_pricings` | 16 | Primal pricing calls after which the next one is replaced by an intensified pricing call; if negative, the intensified pricing is only called at convergence |
 | `objective_cutoff` | $+\infty$ (none) | Stop as soon as the bound shows that no solution strictly better than this value exists |
 | `optimality_tolerance` | 0 | A column is added if its reduced cost is below $-$tolerance (minimization) |
 | `static_wentges_smoothing_parameter` | 0 | $\alpha$ |
@@ -144,7 +149,7 @@ In the feasibility phase, the objective of the LP is the cost of the dummy colum
 * `relaxation_solution`, `relaxation_solution_value`, `relaxation_solution_is_feasible`: the solution of the restricted master LP at the end, and whether it doesn't use dummy columns.
 * `solution`: a feasible solution, if the rounding heuristic found one.
 * `columns`: the generated columns; `cuts`: the active cuts at the end.
-* Counters: iterations, pricings, mispricings (pricing calls after the first try of an iteration), pricings without stabilization, dual pricings, cutting-plane rounds; and the times of the LP, of the pricing, of the column pool search, of the separation and of the rounding heuristic.
+* Counters: iterations, pricings, mispricings (pricing calls after the first try of an iteration), pricings without stabilization, intensified pricings, dual pricings, cutting-plane rounds; and the times of the LP, of the pricing (with those of the intensified and of the dual pricings), of the column pool search, of the separation and of the rounding heuristic.
 
 ## References
 
