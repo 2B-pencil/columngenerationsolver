@@ -45,8 +45,6 @@ struct LimitedDiscrepancySearchNode
     /** Discrepancy of the node. */
     Value discrepancy = 0;
 
-    Value discrepancy_2 = 0;
-
     /** Depth of the node. */
     ColIdx depth = 0;
 };
@@ -74,21 +72,8 @@ const LimitedDiscrepancySearchOutput columngenerationsolver::limited_discrepancy
             const std::shared_ptr<LimitedDiscrepancySearchNode>& node_1,
             const std::shared_ptr<LimitedDiscrepancySearchNode>& node_2)
     {
-        if (node_1->discrepancy <= 1.5) {
-            if (node_2->discrepancy <= 1.5) {
-                if (node_1->discrepancy != node_2->discrepancy)
-                    return node_1->discrepancy < node_2->discrepancy;
-            } else {
-                return true;
-            }
-        } else {
-            if (node_2->discrepancy <= 1.5) {
-                return false;
-            } else {
-                if (node_1->discrepancy_2 != node_2->discrepancy_2)
-                    return node_1->discrepancy_2 < node_2->discrepancy_2;
-            }
-        }
+        if (node_1->discrepancy != node_2->discrepancy)
+            return node_1->discrepancy < node_2->discrepancy;
         return node_1->depth > node_2->depth;
     };
     std::multiset<std::shared_ptr<LimitedDiscrepancySearchNode>, decltype(comp)> nodes(comp);
@@ -191,6 +176,11 @@ const LimitedDiscrepancySearchOutput columngenerationsolver::limited_discrepancy
                 column_generation_parameters.maximum_number_of_cutting_plane_iterations
                     = maximum_number_of_cutting_plane_iterations;
             }
+            // The dual pricing is only called at the root node: the bound of
+            // the search is the one of the root node, and the other nodes are
+            // pruned on their relaxation (see 'bound').
+            if (node->depth > 0)
+                column_generation_parameters.dual_pricing = false;
             column_generation_parameters.new_solution_callback = [&algorithm_formatter](
                     const Output& cg_output)
             {
@@ -527,9 +517,6 @@ const LimitedDiscrepancySearchOutput columngenerationsolver::limited_discrepancy
         child_1->value = value_best;
         child_1->tabu = false;
         child_1->discrepancy = node->discrepancy;
-        child_1->discrepancy_2 = node->discrepancy_2;
-        if (value_best > value_frac_best)
-            child_1->discrepancy_2 += value_best - value_frac_best;
         child_1->depth = node->depth + 1;
         nodes.insert(child_1);
 
@@ -542,7 +529,6 @@ const LimitedDiscrepancySearchOutput columngenerationsolver::limited_discrepancy
         child_2->value = value_best - 1;
         child_2->tabu = true;
         child_2->discrepancy = node->discrepancy + 1;
-        child_2->discrepancy_2 = node->discrepancy_2 + (value_frac_best - child_2->value);
         child_2->depth = node->depth + 1;
         nodes.insert(child_2);
 
@@ -554,7 +540,6 @@ const LimitedDiscrepancySearchOutput columngenerationsolver::limited_discrepancy
             child_3->value = value_best - 2;
             child_3->tabu = true;
             child_3->discrepancy = node->discrepancy + 2;
-            child_3->discrepancy_2 = node->discrepancy_2 + (value_frac_best - child_3->value);
             child_3->depth = node->depth + 1;
             nodes.insert(child_3);
         }
@@ -567,7 +552,6 @@ const LimitedDiscrepancySearchOutput columngenerationsolver::limited_discrepancy
             child_4->value = value_best - 3;
             child_4->tabu = true;
             child_4->discrepancy = node->discrepancy + 3;
-            child_4->discrepancy_2 = node->discrepancy_2 + (value_frac_best - child_4->value);
             child_4->depth = node->depth + 1;
             nodes.insert(child_4);
         }
