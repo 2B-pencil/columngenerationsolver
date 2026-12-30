@@ -371,7 +371,7 @@ public:
         /** Cheap, primal-oriented: called every column generation iteration. */
         Primal,
         /**
-         * Primal-oriented, with more effort: called periodically instead of
+         * Primal-oriented, with more effort: called periodically after
          * 'Primal', and once 'Primal' pricing has converged, before
          * concluding (see 'solve_pricing').
          */
@@ -407,8 +407,8 @@ public:
      *   to justify calling it at all -- e.g. an exact algorithm kept in
      *   reserve behind a cheaper 'Primal' heuristic. Never called unless
      *   'has_pricing_bound' returns 'true'.
-     * - 'Intensified': called by 'column_generation' instead of 'Primal'
-     *   every 'ColumnGenerationParameters::
+     * - 'Intensified': called by 'column_generation' after a 'Primal'
+     *   pricing call, at the same duals, every 'ColumnGenerationParameters::
      *   number_of_primal_pricings_between_intensified_pricings' 'Primal'
      *   pricing calls, once 'Primal' pricing alone has converged, when the
      *   separation finds no cut (or cutting planes are disabled), and right
@@ -1366,6 +1366,15 @@ struct Output: optimizationtools::Output
     double time_lp_construction = 0.0;
 
     /**
+     * Time spent adding the columns found by the pricing to the master LP
+     * during the iterations, including the computation of their
+     * coefficients in the active cuts. Included in, not additional to,
+     * 'time'; not part of 'time_lp_construction' (which only covers the
+     * construction of the LP before the iterations start).
+     */
+    double time_column_addition = 0.0;
+
+    /**
      * Time spent re-verifying a magnitude-based "no dummy column"
      * verdict by building and solving a small dedicated LP restricted to
      * exactly the nonzero real columns in question (see
@@ -1484,6 +1493,7 @@ struct Output: optimizationtools::Output
             {"RoundingHeuristicTime", time_rounding_heuristic},
             {"DummyFreeVerificationTime", time_dummy_free_verification},
             {"LpConstructionTime", time_lp_construction},
+            {"ColumnAdditionTime", time_column_addition},
             {"NumberOfColumnGenerationIterations", number_of_column_generation_iterations},
         };
     }
@@ -1510,6 +1520,7 @@ struct Output: optimizationtools::Output
             << std::setw(width) << std::left << "Rounding heuristic time: " << time_rounding_heuristic << std::endl
             << std::setw(width) << std::left << "Dummy-free verification time: " << time_dummy_free_verification << std::endl
             << std::setw(width) << std::left << "LP construction time: " << time_lp_construction << std::endl
+            << std::setw(width) << std::left << "Column addition time: " << time_column_addition << std::endl
             << std::setw(width) << std::left << "Number of CG iterations: " << number_of_column_generation_iterations << std::endl
             << std::setw(width) << std::left << "Number of new columns: " << columns.size() << std::endl
             ;
